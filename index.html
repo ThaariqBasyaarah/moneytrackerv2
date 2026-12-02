@@ -61,17 +61,18 @@
     .sb-spacer{flex:1}
 
     /* BOTTOM NAV (mobile) */
-    .bottom-nav{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:100%;max-width:430px;background:rgba(10,10,10,.92);backdrop-filter:blur(20px);border-top:.5px solid var(--b1);display:flex;align-items:center;justify-content:space-around;padding-top:8px;padding-bottom:calc(8px + env(safe-area-inset-bottom,0px));z-index:100}
-    .nav-item{display:flex;flex-direction:column;align-items:center;gap:4px;cursor:pointer;padding:6px 10px;flex:1}
-    .nav-item svg{width:22px;height:22px;fill:none;stroke:var(--t3);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;transition:stroke .2s}
-    .nav-item span{font-size:10px;color:var(--t3);transition:color .2s}
+    /* nav height = 6 (top) + 42 (FAB) + 4 (bottom) = 52px + safe area */
+    .bottom-nav{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:100%;max-width:430px;background:rgba(10,10,10,.95);backdrop-filter:blur(20px);border-top:.5px solid var(--b1);display:flex;align-items:center;justify-content:space-around;padding:6px 0 calc(4px + env(safe-area-inset-bottom,0px));z-index:100}
+    .nav-item{display:flex;flex-direction:column;align-items:center;gap:2px;cursor:pointer;padding:2px 12px;flex:1}
+    .nav-item svg{width:20px;height:20px;fill:none;stroke:var(--t3);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;transition:stroke .2s}
     .nav-item.active svg{stroke:var(--a)}
-    .nav-item.active span{color:var(--a);font-weight:500}
-    .nav-fab{width:52px;height:52px;border-radius:50%;background:var(--a);display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 4px 20px rgba(200,245,96,.3);flex-shrink:0}
-    .nav-fab svg{fill:none;stroke:#0a0a0a;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;width:24px;height:24px}
+    .nav-dot{width:3px;height:3px;border-radius:50%;background:var(--a);opacity:0;transition:opacity .2s}
+    .nav-item.active .nav-dot{opacity:1}
+    .nav-fab{width:42px;height:42px;border-radius:50%;background:var(--a);display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 4px 20px rgba(200,245,96,.3);flex-shrink:0}
+    .nav-fab svg{fill:none;stroke:#0a0a0a;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;width:20px;height:20px}
 
     /* SCROLL */
-    .page-scroll{flex:1;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;padding-bottom:max(110px,calc(90px + env(safe-area-inset-bottom)))}
+    .page-scroll{flex:1;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;padding-bottom:calc(68px + env(safe-area-inset-bottom,0px))}
     .page-scroll::-webkit-scrollbar{display:none}
     .main-wrap{flex:1;overflow:hidden;display:flex;flex-direction:column}
 
@@ -264,11 +265,19 @@ const authFetch=async(url,opts={},retried=false)=>{
   return r;
 };
 
+// Write tracking: lets auto-refresh avoid overwriting optimistic UI with data fetched mid-write.
+// seq bumps when a write starts AND when it ends, so any write overlapping a fetch is detected.
+const writeState={pending:0,seq:0};
+const trackWrite=async fn=>{writeState.pending++;writeState.seq++;try{return await fn()}finally{writeState.pending--;writeState.seq++}};
+
 const db={
+  // Supabase returns max 1000 rows per request: page through until a short page
+  async getAll(t,q=''){const out=[];for(let off=0;off<100000;off+=1000){const rows=await db.get(t,`${q}&limit=1000&offset=${off}`);out.push(...rows);if(rows.length<1000)break}return out},
+  upsert(t,b){return trackWrite(async()=>{const r=await authFetch(`${SB}/rest/v1/${t}`,{method:'POST',headers:{'Prefer':'return=representation,resolution=merge-duplicates'},body:JSON.stringify(b)});if(!r.ok)throw new Error(await r.text());return r.json()})},
   async get(t,q=''){const r=await authFetch(`${SB}/rest/v1/${t}?${q}`,{headers:{'Prefer':'return=representation'}});if(!r.ok)throw new Error(await r.text());return r.json()},
-  async post(t,b){const r=await authFetch(`${SB}/rest/v1/${t}`,{method:'POST',headers:{'Prefer':'return=representation'},body:JSON.stringify(b)});if(!r.ok)throw new Error(await r.text());return r.json()},
-  async patch(t,id,b){const r=await authFetch(`${SB}/rest/v1/${t}?id=eq.${id}`,{method:'PATCH',headers:{'Prefer':'return=representation'},body:JSON.stringify(b)});if(!r.ok)throw new Error(await r.text());return r.json()},
-  async del(t,id){const r=await authFetch(`${SB}/rest/v1/${t}?id=eq.${id}`,{method:'DELETE'});if(!r.ok)throw new Error(await r.text());return true}
+  post(t,b){return trackWrite(async()=>{const r=await authFetch(`${SB}/rest/v1/${t}`,{method:'POST',headers:{'Prefer':'return=representation'},body:JSON.stringify(b)});if(!r.ok)throw new Error(await r.text());return r.json()})},
+  patch(t,id,b){return trackWrite(async()=>{const r=await authFetch(`${SB}/rest/v1/${t}?id=eq.${id}`,{method:'PATCH',headers:{'Prefer':'return=representation'},body:JSON.stringify(b)});if(!r.ok)throw new Error(await r.text());return r.json()})},
+  del(t,id){return trackWrite(async()=>{const r=await authFetch(`${SB}/rest/v1/${t}?id=eq.${id}`,{method:'DELETE'});if(!r.ok)throw new Error(await r.text());return true})}
 };
 
 // ── UTILS ─────────────────────────────────────────────────────────────
@@ -345,17 +354,15 @@ const getCategoryBrakes=({txs,groups,subCats=[],budgets,month,year})=>{
     return bFrom<=coach.endStr&&bTo>=coach.startStr;
   });
   // Dedupe by group_id: if multiple budgets for same group, pick the one whose date_from is latest (most recent)
-  const budgetByGroup={};
+  // One budget per category+sub (latest date_from wins). A category budget and a
+  // sub-category budget of the same category are different budgets and both show.
+  const budgetByKey={};
   monthly.forEach(b=>{
-    const existing=budgetByGroup[b.group_id];
-    if(!existing)budgetByGroup[b.group_id]=b;
-    else{
-      const existFrom=existing.date_from||'0000-01-01';
-      const bFrom=b.date_from||'0000-01-01';
-      if(bFrom>existFrom)budgetByGroup[b.group_id]=b;
-    }
+    const k=`${b.group_id}|${b.sub_category_id||''}`;
+    const existing=budgetByKey[k];
+    if(!existing||(b.date_from||'0000-01-01')>(existing.date_from||'0000-01-01'))budgetByKey[k]=b;
   });
-  const deduped=Object.values(budgetByGroup);
+  const deduped=Object.values(budgetByKey);
   return deduped.map(b=>{
     const g=groups.find(x=>x.id===b.group_id);
     if(!g)return null;
@@ -410,6 +417,9 @@ const Ic=({n,s=22,w=1.6,c})=>{
     ref:<><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/></>,
     out:<><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></>,
     chart:<><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></>,
+    spark:<><path d="M12 3l1.8 4.7 4.7 1.8-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2 2.2.8-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></>,
+    send:<><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></>,
+    x:<><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></>,
   };
   return <svg viewBox="0 0 24 24" width={s} height={s} fill="none" strokeWidth={w} stroke={c||'currentColor'} strokeLinecap="round" strokeLinejoin="round" style={{flexShrink:0}}>{P[n]}</svg>;
 };
@@ -693,7 +703,7 @@ function PieChart({data,groups,total}){
 }
 
 // ── DASHBOARD ─────────────────────────────────────────────────────────
-const Dashboard=React.memo(function Dashboard({txs,groups,subCats=[],budgets,sources,onRefresh,syncing,onEditTx,onOverBudgetClick}){
+const Dashboard=React.memo(function Dashboard({txs,groups,subCats=[],budgets,sources,onRefresh,syncing,onEditTx,onOverBudgetClick,onAskAI}){
   const [mon,setMon]=useState(getActivePeriodMonth());
   const [yr,setYr]=useState(getActivePeriodYear());
   const yearOpts=useMemo(()=>getYearOptions(txs),[txs]);
@@ -731,6 +741,7 @@ const Dashboard=React.memo(function Dashboard({txs,groups,subCats=[],budgets,sou
         </div>
         <div style={{display:'flex',alignItems:'center',gap:8}}>
           <span style={{fontSize:11,color:'var(--t3)',display:'flex',alignItems:'center'}}><span className={`sync-dot ${syncing?'spin':'on'}`}/>{syncing?'Syncing...':'Synced'}</span>
+          <div className="icon-btn" onClick={onAskAI} aria-label="Tanya AI"><Ic n="spark" s={17} c="var(--a)"/></div>
           <div className="icon-btn" onClick={onRefresh}><Ic n="ref" s={16}/></div>
         </div>
       </div>
@@ -991,7 +1002,7 @@ const History=React.memo(function History({txs,groups,subCats,sources,onDelete,o
   const subsForFg=fg!=='all'?subCats.filter(s=>s.group_id===fg):[];
 
   return(
-    <div className="page-scroll" style={{paddingBottom:'calc(140px + env(safe-area-inset-bottom,0px))'}}>
+    <div className="page-scroll" style={{paddingBottom:'calc(124px + env(safe-area-inset-bottom,0px))'}}>
       <div className="page-header">
         <div><div className="page-title">History</div><div className="page-subtitle">{list.length} records · {idr(filteredTotal)}</div></div>
         <div className="icon-btn" onClick={()=>setDir(d=>d==='desc'?'asc':'desc')}><Ic n="filt" s={18}/></div>
@@ -1047,7 +1058,7 @@ const History=React.memo(function History({txs,groups,subCats,sources,onDelete,o
       </div>
 
       {/* Bottom floating search + filter bar */}
-      <div style={{position:'fixed',left:0,right:0,bottom:'calc(68px + env(safe-area-inset-bottom,0px))',padding:'0 16px',zIndex:40,pointerEvents:'none'}}>
+      <div style={{position:'fixed',left:0,right:0,bottom:'calc(60px + env(safe-area-inset-bottom,0px))',padding:'0 16px',zIndex:40,pointerEvents:'none'}}>
         <div style={{display:'flex',gap:8,maxWidth:540,margin:'0 auto',pointerEvents:'auto'}}>
           <input className="fi" placeholder="Search transactions..." value={q} onChange={e=>setQ(e.target.value)}
             style={{flex:1,boxShadow:'0 4px 20px rgba(0,0,0,0.4)',background:'var(--bg2)',border:'.5px solid var(--b2)'}}/>
@@ -1838,7 +1849,7 @@ const MonthlyTrendChart=React.memo(function MonthlyTrendChart({txs,groups,subCat
 
 
 // ── SPEND ANALYSIS ───────────────────────────────────────────────────
-const SpendAnalysis=React.memo(function SpendAnalysis({txs,groups,budgets,subCats=[]}){
+const SpendAnalysis=React.memo(function SpendAnalysis({txs,groups,budgets,subCats=[],onAskAI}){
   const [selMonth,setSelMonth]=useState(getActivePeriodMonth());
   const [selYear,setSelYear]=useState(getActivePeriodYear());
   const yearOpts=useMemo(()=>getYearOptions(txs),[txs]);
@@ -2292,6 +2303,7 @@ const SpendAnalysis=React.memo(function SpendAnalysis({txs,groups,budgets,subCat
     <div className="page-scroll">
       <div className="page-header">
         <div><div className="page-title">Analysis</div><div className="page-subtitle">Spending breakdown</div></div>
+        <div className="icon-btn" onClick={onAskAI} aria-label="Tanya AI"><Ic n="spark" s={17} c="var(--a)"/></div>
       </div>
 
       <YearPills years={yearOpts} value={selYear} onChange={setSelYear}/>
@@ -2549,12 +2561,555 @@ const SpendAnalysis=React.memo(function SpendAnalysis({txs,groups,budgets,subCat
 })
 
 
+// ── TRACKR BRAIN ──────────────────────────────────────────────────────
+// On-device, rule-based assistant. No AI API, no server, no cost.
+// How it "learns":
+//  1. Vocabulary from your own data: merchant words in descriptions, category,
+//     sub category, source and people names are all recognised automatically.
+//  2. Personal baselines: answers compare against your own history
+//     (avg of previous 3 periods, daily pace, how often you buy something).
+//  3. Taught words: unknown words can be mapped to a category once and are
+//     remembered on this device (localStorage 'trackr_brain').
+const BR_MN=['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+const BR_MONTH={januari:1,jan:1,january:1,februari:2,feb:2,pebruari:2,february:2,maret:3,mar:3,march:3,april:4,apr:4,mei:5,may:5,juni:6,jun:6,june:6,juli:7,jul:7,july:7,agustus:8,agu:8,agt:8,aug:8,august:8,september:9,sep:9,sept:9,oktober:10,okt:10,oct:10,october:10,november:11,nov:11,nop:11,desember:12,des:12,dec:12,december:12};
+const BR_NUMW={satu:1,dua:2,tiga:3,empat:4,lima:5,enam:6,tujuh:7,delapan:8,sembilan:9,sepuluh:10,sebelas:11};
+const BR_SLANG={gw:'aku',gue:'aku',gua:'aku',saya:'aku',lo:'kamu',lu:'kamu',elu:'kamu',brp:'berapa',bln:'bulan',kmrn:'kemarin',kemaren:'kemarin',yg:'yang',dgn:'dengan',sm:'sama',ama:'sama',vs:'banding',versus:'banding',bandingin:'banding',bandingkan:'banding',dibanding:'banding',dibandingkan:'banding',dibandingin:'banding',compare:'banding',gmn:'gimana',bgt:'banget',udh:'sudah',udah:'sudah',dah:'sudah',blm:'belum',gak:'tidak',ga:'tidak',nggak:'tidak',ngga:'tidak',enggak:'tidak',tdk:'tidak',utk:'untuk',buat:'untuk',trx:'transaksi',tx:'transaksi',transaksinya:'transaksi',pengeluaranku:'pengeluaran',pengeluarannya:'pengeluaran',duitnya:'duit',uangnya:'uang',budgetnya:'budget',anggarannya:'anggaran',kategorinya:'kategori',terbesarnya:'terbesar',bulannya:'bulan',hrs:'harus',tgl:'tanggal',skrg:'sekarang',sekarang:'ini',bini:'istri',laki:'suami',pake:'pakai',dimana:'mana',kemana:'mana',abis:'habis',brapa:'berapa',berapaan:'berapa',byk:'banyak',bnyk:'banyak',aj:'aja',ajah:'aja',doang:'aja',sampe:'sampai',smpe:'sampai',trakhir:'terakhir',terakir:'terakhir',kepake:'pakai',dipake:'pakai',dipakai:'pakai',make:'pakai',ngeluarin:'keluar',keluarin:'keluar',dikeluarin:'keluar',spent:'spend',pengen:'ingin',pgn:'ingin',bulanini:'bulan ini'};
+const BR_STOP=new Set(('aku kamu dia kita kami yang di ke dari dan atau sama dengan untuk berapa apa aja saja ini itu bulan minggu hari tahun lalu kemarin sebelumnya terakhir belakangan total habis pengeluaran spending transaksi paling banget sih dong deh ya yah tidak sudah belum ada kali kapan mana siapa gimana bagaimana banding naik turun beda selisih budget anggaran sisa jatah limit mepet aman rata per sehari dalam selama terbesar termahal terbanyak terkecil termurah boros hemat top list daftar rincian rinci breakdown kategori sub sumber dana kartu pakai bayar beli belanja keluar uang duit rp ribu juta rb jt orang tren trend grafik akhir proyeksi prediksi perkiraan bakal cukup forecast frekuensi sering seberapa jumlah tolong coba lihat liat cek kasih tau tahu mau pengen ingin bisa apakah kenapa mengapa lagi juga tuh nih kok tapi terus jadi lebih kurang besar kecil gede banyak sedikit dikit semua seluruh tiap setiap paling apa aja contoh bantuan help halo hai hi hello makasih terima kasih thanks thank oke ok sip mantap tes test dong kalau kalo gitu begitu yaa nya per biasanya biasa sekitar kira kira atas bawah lebih dari antara mulai sampai hingga sejak pernah udah masih istri suami pasangan sendiri mana duitku uangku ku mu bulanan mingguan harian tahunan grafiknya angka bener beneran emang memang kah apaan detail detil semuanya tanggal barusan tadi pas waktu saat ngapain khusus cuma hanya berdua keluarga the a of in on for my me what how much is are was').split(/\s+/));
+
+const brWord=w=>{let x=BR_SLANG[w]||w;if(x.length>5&&x.endsWith('nya')){const b=x.slice(0,-3);if(BR_STOP.has(b)||BR_MONTH[b]||BR_SLANG[b])x=BR_SLANG[b]||b}return x};
+const brNorm=s=>String(s||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim().split(' ').filter(Boolean).map(brWord).join(' ');
+const brTokens=s=>brNorm(s).split(' ').filter(Boolean);
+const brPhraseIn=(Q,phrase)=>{const p=brNorm(phrase);return p.length>1&&(' '+Q+' ').includes(' '+p+' ')};
+const brLev=(a,b)=>{if(Math.abs(a.length-b.length)>1)return 9;const d=[];for(let i=0;i<=a.length;i++){d[i]=[i]}for(let j=1;j<=b.length;j++)d[0][j]=j;for(let i=1;i<=a.length;i++)for(let j=1;j<=b.length;j++)d[i][j]=Math.min(d[i-1][j]+1,d[i][j-1]+1,d[i-1][j-1]+(a[i-1]===b[j-1]?0:1));return d[a.length][b.length]};
+const brSum=a=>a.reduce((s,t)=>s+t.amount,0);
+const brPct=(a,b)=>b?Math.round(((a-b)/b)*100):0;
+const brDays=(a,b)=>Math.round((new Date(b+'T00:00:00')-new Date(a+'T00:00:00'))/86400000);
+const brShortDate=d=>new Date(d+'T00:00:00').toLocaleDateString('id-ID',{day:'numeric',month:'short'});
+const brLongDate=d=>new Date(d+'T00:00:00').toLocaleDateString('id-ID',{day:'numeric',month:'short',year:'numeric'});
+
+// Periods (Trackr month M = 25th of M-1 .. 24th of M)
+const brMonthP=(m,y)=>({from:fmtDate(new Date(y,m-2,25)),to:fmtDate(new Date(y,m-1,24)),label:`${BR_MN[m-1]} ${y}`,q:`${BR_MN[m-1].toLowerCase()} ${y}`,m,y,kind:'month'});
+const brShift=(p,k)=>{const d=new Date(p.y,p.m-1+k,1);return brMonthP(d.getMonth()+1,d.getFullYear())};
+const brCur=()=>brMonthP(getActivePeriodMonth(),getActivePeriodYear());
+
+// Taught words, synced across devices via the brain_words table
+// row: {word, kind:'group'|'sub'|'ignore', target_id}
+const brMemFrom=words=>{const m={aliases:{},ignore:[]};(words||[]).forEach(w=>{if(w.kind==='ignore')m.ignore.push(w.word);else if(w.target_id)m.aliases[w.word]={type:w.kind,id:w.target_id}});return m};
+// Words taught on this device before syncing existed (old localStorage format), uploaded once then removed
+const BR_LEGACY_KEY='trackr_brain';
+const brLegacyWords=()=>{try{const m=JSON.parse(localStorage.getItem(BR_LEGACY_KEY)||'null');if(!m)return[];return[...Object.entries(m.aliases||{}).map(([word,a])=>({word,kind:a.type,target_id:a.id})),...(m.ignore||[]).map(word=>({word,kind:'ignore',target_id:null}))]}catch{return[]}};
+
+const buildBrain=({txs=[],groups=[],subCats=[],sources=[],budgets=[],me='',words=[]})=>{
+  const vocab=new Map();
+  for(const t of txs){
+    for(const w of new Set(brTokens(t.description))){
+      if(w.length<3||BR_STOP.has(w)||/^\d+$/.test(w)||BR_MONTH[w])continue;
+      const v=vocab.get(w)||{n:0,g:{}};v.n++;if(t.group_id)v.g[t.group_id]=(v.g[t.group_id]||0)+1;vocab.set(w,v);
+    }
+  }
+  const people=[...new Set(txs.map(t=>t.created_by).filter(Boolean))];
+  let first=null,last=null;for(const t of txs){if(!first||t.date<first)first=t.date;if(!last||t.date>last)last=t.date}
+  const topWords=[...vocab.entries()].sort((a,b)=>b[1].n-a[1].n).slice(0,5).map(e=>e[0]);
+  return{txs,groups,subCats,sources,budgets,me,vocab,people,first,last,topWords,mem:brMemFrom(words)};
+};
+
+const brFilter=(B,f,p)=>B.txs.filter(t=>
+  (!p||(t.date>=p.from&&t.date<=p.to))&&
+  (!f.group||t.group_id===f.group.id)&&
+  (!f.sub||t.sub_category_id===f.sub.id)&&
+  (!f.source||t.source_id===f.source.id)&&
+  (!f.person||t.created_by===f.person)&&
+  (!f.search||!f.search.length||f.search.some(w=>(' '+brNorm(t.description)+' ').includes(' '+w)))&&
+  (f.min==null||t.amount>=f.min)&&(f.max==null||t.amount<=f.max));
+
+const brHasFilter=f=>!!(f.group||f.sub||f.source||f.person||(f.search&&f.search.length)||f.min!=null||f.max!=null);
+// "untuk Makan / Kopi pakai CC BNI"
+const brFilterLabel=f=>{
+  const b=[];
+  if(f.sub)b.push(`${f.group?f.group.name+' / ':''}${f.sub.name}`);else if(f.group)b.push(f.group.name);
+  if(f.search&&f.search.length)b.push(`"${f.search.join('/')}"`);
+  if(f.source)b.push(`pakai ${f.source.name}`);
+  if(f.person)b.push(`oleh ${f.person}`);
+  if(f.min!=null)b.push(`di atas ${idr(f.min)}`);
+  if(f.max!=null)b.push(`di bawah ${idr(f.max)}`);
+  return b.length?' untuk '+b.join(', '):'';
+};
+// words that recreate the filter inside a follow-up question (for chips)
+const brFilterQ=f=>[f.sub?f.sub.name:f.group?f.group.name:'',f.search&&f.search.length?f.search.join(' '):'',f.source?'pakai '+f.source.name:''].filter(Boolean).join(' ');
+
+// Average of the previous k Trackr months that have history
+const brBaseline=(B,f,p,k=3)=>{
+  if(!p||p.kind!=='month'||!B.first)return null;
+  const vals=[];
+  for(let i=1;i<=k;i++){const q=brShift(p,-i);if(q.to<B.first)break;vals.push(brSum(brFilter(B,f,q)))}
+  return vals.length?{avg:Math.round(vals.reduce((a,b)=>a+b,0)/vals.length),n:vals.length}:null;
+};
+// For the running period: elapsed days and pace forecast
+const brPace=p=>{
+  const t=tod();if(!(t>=p.from&&t<=p.to))return null;
+  const total=brDays(p.from,p.to)+1,elapsed=brDays(p.from,t)+1;
+  return{total,elapsed,left:total-elapsed+1};
+};
+
+// ── Parser ────────────────────────────────────────────────────────────
+const brParse=(raw,B)=>{
+  const mem=B.mem||{aliases:{},ignore:[]};
+  const Q=brTokens(raw).join(' ');
+  const toks=Q.split(' ').filter(Boolean);
+  const used=new Set();
+  const use=s=>brNorm(s).split(' ').forEach(w=>used.add(w));
+  const has=(...ws)=>ws.some(w=>(' '+Q+' ').includes(' '+w+' '));
+  const f={search:[]};
+  const cur=brCur();
+  const periods=[];
+  const addP=(p,idx,words)=>{periods.push({...p,idx});use(words)};
+
+  // amount filters: "di atas 100rb", "lebih dari 1 jt", "di bawah 50k"
+  const amt=(n,u)=>{const x=parseFloat(String(n).replace(',','.'));return Math.round(x*({rb:1e3,ribu:1e3,k:1e3,jt:1e6,juta:1e6}[u]||1))};
+  let mm=Q.match(/(?:atas|lebih dari|minimal|min) (\d+(?: \d+)?) ?(rb|ribu|k|jt|juta)?\b/);
+  if(mm){f.min=amt(mm[1].replace(' ','.'),mm[2]);use(mm[0])}
+  mm=Q.match(/(?:bawah|kurang dari|maksimal|max) (\d+(?: \d+)?) ?(rb|ribu|k|jt|juta)?\b/);
+  if(mm){f.max=amt(mm[1].replace(' ','.'),mm[2]);use(mm[0])}
+
+  // relative periods
+  const idxOf=s=>(' '+Q+' ').indexOf(' '+s+' ');
+  mm=Q.match(/(\d{1,2}|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan|sepuluh|sebelas) bulan (?:terakhir|belakangan)/);
+  if(mm){const n=Math.min(Math.max(parseInt(mm[1])||BR_NUMW[mm[1]]||3,1),24);const s=brShift(cur,-(n-1));addP({from:s.from,to:cur.to,label:`${n} bulan terakhir`,q:`${n} bulan terakhir`,months:n,kind:'range',m0:s},Q.indexOf(mm[0]),mm[0])}
+  if(has('bulan ini'))addP(cur,idxOf('bulan ini'),'bulan ini');
+  for(const w of['bulan lalu','bulan kemarin','bulan sebelumnya'])if(has(w)){addP(brShift(cur,-1),idxOf(w),w);break}
+  if(has('tahun ini')){const y=cur.y;addP({from:fmtDate(new Date(y-1,11,25)),to:fmtDate(new Date(y,11,24)),label:`tahun ${y}`,q:`tahun ${y}`,kind:'year',y},idxOf('tahun ini'),'tahun ini')}
+  if(has('tahun lalu')){const y=cur.y-1;addP({from:fmtDate(new Date(y-1,11,25)),to:fmtDate(new Date(y,11,24)),label:`tahun ${y}`,q:`tahun ${y}`,kind:'year',y},idxOf('tahun lalu'),'tahun lalu')}
+  const today=tod();
+  const monday=d=>{const x=new Date(d+'T00:00:00');const w=x.getDay();x.setDate(x.getDate()+(w===0?-6:1-w));return fmtDate(x)};
+  const addDays=(d,n)=>{const x=new Date(d+'T00:00:00');x.setDate(x.getDate()+n);return fmtDate(x)};
+  if(has('minggu ini'))addP({from:monday(today),to:today,label:'minggu ini',q:'minggu ini',kind:'week'},idxOf('minggu ini'),'minggu ini');
+  for(const w of['minggu lalu','minggu kemarin'])if(has(w)){const m=addDays(monday(today),-7);addP({from:m,to:addDays(m,6),label:'minggu lalu',q:'minggu lalu',kind:'week'},idxOf(w),w);break}
+  if(has('hari ini'))addP({from:today,to:today,label:'hari ini',q:'hari ini',kind:'day'},idxOf('hari ini'),'hari ini');
+  if(/(^| )kemarin( |$)/.test(Q)&&!has('bulan kemarin','minggu kemarin')){const y=addDays(today,-1);addP({from:y,to:y,label:'kemarin',q:'kemarin',kind:'day'},idxOf('kemarin'),'kemarin')}
+  // month names (+ optional year), and bare years
+  toks.forEach((w,i)=>{
+    if(BR_MONTH[w]&&!used.has(w+'#'+i)){
+      const m=BR_MONTH[w];const nx=toks[i+1];
+      const y=nx&&/^20\d\d$/.test(nx)?+nx:(m>cur.m?cur.y-1:cur.y);
+      if(nx&&/^20\d\d$/.test(nx))used.add(nx+'#'+(i+1));
+      addP(brMonthP(m,y),(' '+Q+' ').indexOf(' '+w+' '),w);
+    }
+  });
+  toks.forEach((w,i)=>{
+    if(/^20\d\d$/.test(w)&&!used.has(w+'#'+i)&&!(i>0&&BR_MONTH[toks[i-1]])){
+      const y=+w;addP({from:fmtDate(new Date(y-1,11,25)),to:fmtDate(new Date(y,11,24)),label:`tahun ${y}`,q:`tahun ${y}`,kind:'year',y},Q.indexOf(w),w);
+    }
+  });
+  periods.sort((a,b)=>a.idx-b.idx);
+
+  // people: names, and "istri/suami/pasangan" = the other person
+  for(const p of B.people){const fn=brNorm(p).split(' ')[0];if(fn.length>=3&&toks.includes(fn)){f.person=p;use(fn)}}
+  if(!f.person&&has('istri','suami','pasangan')&&B.people.length===2&&B.me){const o=B.people.find(p=>p!==B.me);if(o){f.person=o;use('istri suami pasangan')}}
+  if(!f.person&&has('aku sendiri','punyaku','punya aku')&&B.me){f.person=B.me;use('aku sendiri punyaku punya')}
+
+  // sub categories, categories (exact phrase, then 1-typo fuzzy), sources
+  for(const s of B.subCats)if(!f.sub&&brPhraseIn(Q,s.name)){f.sub=s;f.group=B.groups.find(g=>g.id===s.group_id)||null;use(s.name)}
+  for(const g of B.groups)if(!f.group&&brPhraseIn(Q,g.name)){f.group=g;use(g.name)}
+  const fuzzy=(list,setter)=>{for(const x of list){const n=brNorm(x.name);if(n.includes(' ')||n.length<5)continue;const hit=toks.find(w=>!used.has(w)&&w.length>=5&&brLev(w,n)<=1);if(hit){setter(x);used.add(hit);return}}};
+  if(!f.sub)fuzzy(B.subCats,s=>{f.sub=s;f.group=B.groups.find(g=>g.id===s.group_id)||null});
+  if(!f.group)fuzzy(B.groups,g=>{f.group=g});
+  const GENERIC=new Set(['cc','bank','account','kartu','card','credit','debit','e','wallet','rekening','tabungan']);
+  for(const s of B.sources){
+    if(f.source)break;
+    if(brPhraseIn(Q,s.name)){f.source=s;use(s.name);continue}
+    const distinct=brTokens(s.name).filter(w=>w.length>=3&&!GENERIC.has(w));
+    const hit=distinct.find(w=>toks.includes(w));
+    if(hit){f.source=s;use(hit)}
+  }
+  // taught aliases
+  for(const w of toks){
+    const a=mem.aliases[w];if(!a||used.has(w))continue;
+    if(a.type==='sub'&&!f.sub){const s=B.subCats.find(x=>x.id===a.id);if(s){f.sub=s;f.group=B.groups.find(g=>g.id===s.group_id)||null;used.add(w)}}
+    if(a.type==='group'&&!f.group){const g=B.groups.find(x=>x.id===a.id);if(g){f.group=g;used.add(w)}}
+  }
+  // merchant words seen in your descriptions -> description search
+  const free=toks.filter(w=>!used.has(w)&&!BR_STOP.has(w)&&!BR_MONTH[w]&&!/^\d+$/.test(w)&&!mem.ignore.includes(w)&&w.length>=3&&!['rb','jt','k'].includes(w));
+  f.search=free.filter(w=>B.vocab.has(w));
+  const unknown=free.filter(w=>!B.vocab.has(w));
+
+  // top N: "top 5", "5 transaksi"
+  let n=null;mm=Q.match(/(?:top|^|\s)(\d{1,2})(?= transaksi| teratas| terbesar| terakhir|$| )/);
+  if(mm&&!/^20\d\d$/.test(mm[1])&&!Q.includes(mm[1]+' bulan')){const x=+mm[1];if(x>=1&&x<=20)n=x}
+
+  // intent
+  let intent=null;
+  if(has('bisa apa','bantuan','help','contoh','cara pakai'))intent='help';
+  else if(has('budget','anggaran','sisa','jatah','limit','mepet'))intent='budget';
+  else if(has('akhir bulan','akhir period','proyeksi','prediksi','perkiraan','forecast','bakal','cukup'))intent='forecast';
+  else if(has('banding','naik','turun','beda','selisih')||periods.length>=2)intent='compare';
+  else if(has('tren','trend','grafik','per bulan','tiap bulan','bulanan'))intent='trend';
+  else if(has('kapan terakhir','terakhir kali','kapan'))intent='last';
+  else if(has('berapa kali','frekuensi','seberapa sering','sering'))intent='count';
+  else if(has('rata','per hari','sehari','harian'))intent='average';
+  else if(has('siapa','per orang')||(has('istri','suami')&&has('aku')))intent='who';
+  else if(has('terbesar','termahal','paling mahal','paling gede','paling besar','terkecil','termurah')&&(has('transaksi','belanja','beli')||n))intent='largest';
+  else if(has('boros','mana','rincian','rinci','breakdown','paling banyak','terbanyak','habis di','kategori apa','sumber dana','kartu apa','pakai apa','paling besar','paling gede','terbesar'))intent='breakdown';
+  else if(has('transaksi','daftar','list','riwayat','history','terakhir'))intent='list';
+  else if(has('berapa','total','habis','keluar','pengeluaran','spend','jumlah','duit','uang'))intent='total';
+  else if(has('halo','hai','hi','hello','pagi','siang','sore','malam'))intent='greet';
+  else if(has('makasih','terima kasih','thanks','thank','mantap','sip'))intent='thanks';
+
+  if(!intent&&(brHasFilter(f)||periods.length))intent='total';
+  let dim='category';
+  if(has('sumber dana','kartu','pakai apa','rekening','source','bayar pakai'))dim='source';
+  else if(has('siapa','orang'))dim='person';
+  else if(f.sub||(f.search&&f.search.length))dim='description';
+  else if(f.group)dim=B.subCats.some(s=>s.group_id===f.group.id)?'sub':'description';
+
+  return{intent,f,periods,n,dim,unknown,raw,hasPeriod:periods.length>0};
+};
+
+// ── Answers ───────────────────────────────────────────────────────────
+const brGroupBy=(B,txs,dim)=>{
+  const map=new Map();
+  for(const t of txs){
+    let k;
+    if(dim==='category')k=(B.groups.find(g=>g.id===t.group_id)||{}).name||'Tanpa kategori';
+    else if(dim==='sub'){const s=B.subCats.find(x=>x.id===t.sub_category_id);k=s?s.name:'(tanpa sub)'}
+    else if(dim==='source')k=(B.sources.find(s=>s.id===t.source_id)||{}).name||'Tanpa sumber dana';
+    else if(dim==='person')k=t.created_by||'Tidak diketahui';
+    else k=t.description.trim();
+    const kk=dim==='description'?k.toLowerCase():k;
+    const v=map.get(kk)||{name:k,total:0,count:0};v.total+=t.amount;v.count++;map.set(kk,v);
+  }
+  return[...map.values()].sort((a,b)=>b.total-a.total);
+};
+const BR_DIM_ID={category:'kategori',sub:'sub kategori',source:'sumber dana',person:'orang',description:'item'};
+const brVs=(now,base,word='rata-rata')=>{
+  if(base==null||!base)return'';
+  const d=brPct(now,base);
+  if(Math.abs(d)<5)return` Ini mirip ${word} kamu (${idr(base)}).`;
+  return` Ini ${Math.abs(d)}% ${d>0?'di atas':'di bawah'} ${word} kamu (${idr(base)}).`;
+};
+const brTxLine=(B,t)=>{
+  const g=(B.groups.find(x=>x.id===t.group_id)||{}).name;const s=(B.sources.find(x=>x.id===t.source_id)||{}).name;
+  return`- ${brShortDate(t.date)}: **${t.description}** ${idr(t.amount)}${g||s?` (${[g,s].filter(Boolean).join(', ')})`:''}`;
+};
+
+const brAnswer=(raw,B,prev)=>{
+  // Teaching commands from chips
+  if(raw.startsWith('__learn|')||raw.startsWith('__ignore|')){
+    const [cmd,word,type,id]=raw.split('|');
+    const teach=cmd==='__ignore'?{word,kind:'ignore',target_id:null}:{word,kind:type,target_id:id};
+    const mem={aliases:{...B.mem.aliases},ignore:B.mem.ignore.filter(w=>w!==word)};
+    delete mem.aliases[word];
+    if(teach.kind==='ignore')mem.ignore.push(word);else mem.aliases[word]={type:teach.kind,id:teach.target_id};
+    const B2={...B,mem};
+    const nm=teach.kind==='sub'?(B.subCats.find(s=>s.id===id)||{}).name:teach.kind==='group'?(B.groups.find(g=>g.id===id)||{}).name:null;
+    const lead=teach.kind==='ignore'?`Oke, kata "${word}" aku anggap bukan nama kategori/merchant.`:`Siap, mulai sekarang "${word}" aku anggap **${nm}**. Ini juga kesimpen buat HP pasangan kamu.`;
+    const pending=prev&&prev.pending;
+    if(!pending)return{text:lead,teach};
+    const r=brAnswer(pending,B2,null);
+    return{...r,text:lead+'\n\n'+r.text,teach};
+  }
+
+  let P=brParse(raw,B);
+  // Follow-ups: "kalau bulan lalu?" / "kalau bensin?" reuse the previous question's intent
+  if(prev&&prev.intent&&(!P.intent||P.intent==='total')&&!/berapa|total/.test(brNorm(raw))&&(P.hasPeriod||brHasFilter(P.f))&&!P.unknown.length){
+    P={...P,intent:prev.intent,dim:P.dim!=='category'?P.dim:prev.dim,
+      f:brHasFilter(P.f)?P.f:prev.f,
+      periods:P.periods.length?P.periods:prev.periods,hasPeriod:true};
+  }
+  // Unknown word: ask what it means (this is how it learns your words)
+  if(P.unknown.length&&!brHasFilter(P.f)&&P.intent!=='help'&&P.intent!=='greet'&&P.intent!=='thanks'){
+    const w=P.unknown[0];
+    const chips=[...B.groups.map(g=>({label:g.name,q:`__learn|${w}|group|${g.id}`})),...B.subCats.slice(0,8).map(s=>({label:s.name,q:`__learn|${w}|sub|${s.id}`})),{label:'Abaikan kata ini',q:`__ignore|${w}`}];
+    return{text:`Aku belum kenal kata "${w}" di data kamu. Itu masuk kategori apa? Sekali dikasih tau, aku inget.`,chips,ctx:{pending:raw}};
+  }
+
+  const cur=brCur();
+  const p=P.periods[0]||cur;
+  const f=P.f;const fl=brFilterLabel(f);const fq=brFilterQ(f);
+  const ctx={intent:P.intent,f,periods:P.periods.length?P.periods:[p],dim:P.dim};
+  const out=(text,steps,chips)=>({text,steps,chips:chips||[],ctx});
+  const pq=p.q;
+
+  switch(P.intent){
+    case'help':case null:{
+      const isNull=P.intent===null;
+      const tw=B.topWords[0];
+      return{text:(isNull?'Hmm, aku belum nangkep maksudnya. ':'')+'Aku bisa jawab soal pengeluaran kamu, misalnya:\n- Total & rincian per kategori / sumber dana / orang\n- Banding antar bulan, tren beberapa bulan\n- Status budget & prediksi akhir bulan\n- Transaksi terbesar, kapan terakhir beli sesuatu\nPakai bahasa santai aja, nama bulan dan nama merchant juga aku ngerti.',
+        chips:[{label:'Bulan ini paling boros di mana?',q:'bulan ini paling boros di mana'},{label:'Budget mana yang mepet?',q:'budget mana yang mepet'},{label:'Tren 6 bulan terakhir',q:'tren 6 bulan terakhir'},...(tw?[{label:`Kapan terakhir ${tw}?`,q:`kapan terakhir ${tw}`}]:[])]};
+    }
+    case'greet':return{text:'Halo! Mau cek apa soal pengeluaran kamu hari ini?',chips:[{label:'Total bulan ini',q:'total bulan ini'},{label:'Budget mana yang mepet?',q:'budget mana yang mepet'}]};
+    case'thanks':return{text:'Sama-sama! Kalau mau cek yang lain, tanya aja.'};
+
+    case'total':{
+      const tx=brFilter(B,f,p);const total=brSum(tx);
+      if(!tx.length)return out(`Belum ada pengeluaran${fl} di ${p.label}.`,[`0 transaksi ${p.label}`]);
+      let text=`Total pengeluaran${fl} di **${p.label}**: **${idr(total)}** dari ${tx.length} transaksi.`;
+      const pace=p.kind==='month'?brPace(p):null;const base=brBaseline(B,f,p);
+      if(pace&&base){const fc=Math.round(total/pace.elapsed*pace.total);text+=`\nBaru hari ke-${pace.elapsed} dari ${pace.total}. Kalau pace-nya begini, akhir period bisa sekitar ${idr(fc)}.${brVs(fc,base.avg,`rata-rata ${base.n} bulan`)}`}
+      else if(base)text+=brVs(total,base.avg,`rata-rata ${base.n} bulan sebelumnya`);
+      const dim=P.dim;const top=brGroupBy(B,tx,dim)[0];
+      if(top&&brGroupBy(B,tx,dim).length>1)text+=`\nPaling banyak ke **${top.name}** (${idr(top.total)}, ${Math.round(top.total/total*100)}%).`;
+      return out(text,[`${tx.length} transaksi ${p.label}`],[{label:'Rinciannya',q:`rincian ${fq} ${pq}`},{label:'Banding bulan lalu',q:`banding ${fq} ${p.kind==='month'?pq+' sama '+brShift(p,-1).q:pq}`},{label:'Transaksi terbesar',q:`transaksi terbesar ${fq} ${pq}`}]);
+    }
+
+    case'breakdown':{
+      const tx=brFilter(B,f,p);const total=brSum(tx);
+      if(!tx.length)return out(`Belum ada pengeluaran${fl} di ${p.label}.`,[`0 transaksi ${p.label}`]);
+      const rows=brGroupBy(B,tx,P.dim);
+      let text=`Pengeluaran${fl} **${p.label}** (${idr(total)}) paling banyak ke:\n`+rows.slice(0,5).map(r=>`- **${r.name}**: ${idr(r.total)} (${Math.round(r.total/total*100)}%, ${r.count}x)`).join('\n');
+      if(rows.length>5)text+=`\n- ${rows.length-5} ${BR_DIM_ID[P.dim]} lainnya: ${idr(rows.slice(5).reduce((s,r)=>s+r.total,0))}`;
+      // learned: is the top item unusual for you?
+      if(P.dim==='category'&&p.kind==='month'){
+        const g=B.groups.find(x=>x.name===rows[0].name);
+        if(g){const base=brBaseline(B,{...f,group:g},p);const pace=brPace(p);
+          if(base&&!pace){const d=brPct(rows[0].total,base.avg);if(Math.abs(d)>=15)text+=`\n${rows[0].name} ${d>0?'naik':'turun'} ${Math.abs(d)}% dibanding rata-rata ${base.n} bulan kamu (${idr(base.avg)}).`}
+          if(base&&pace){const fc=Math.round(rows[0].total/pace.elapsed*pace.total);const d=brPct(fc,base.avg);if(d>=15)text+=`\nHati-hati: dengan pace sekarang, ${rows[0].name} bisa ${d}% di atas rata-rata kamu (${idr(base.avg)}).`}}
+      }
+      const chips=[];
+      if(P.dim==='category'&&rows[0])chips.push({label:`Rincian ${rows[0].name}`,q:`rincian ${rows[0].name} ${pq}`});
+      chips.push({label:'Per sumber dana',q:`per sumber dana ${fq} ${pq}`});
+      if(p.kind==='month')chips.push({label:'Banding bulan lalu',q:`banding ${fq} ${pq} sama ${brShift(p,-1).q}`});
+      return out(text,[`${tx.length} transaksi ${p.label}, per ${BR_DIM_ID[P.dim]}`],chips);
+    }
+
+    case'largest':{
+      const tx=brFilter(B,f,p);const asc=/terkecil|termurah/.test(brNorm(raw));
+      if(!tx.length)return out(`Belum ada transaksi${fl} di ${p.label}.`,[`0 transaksi ${p.label}`]);
+      const k=P.n||5;const list=[...tx].sort((a,b)=>asc?a.amount-b.amount:b.amount-a.amount).slice(0,k);
+      const total=brSum(tx);const share=Math.round(brSum(list)/total*100);
+      return out(`${k} transaksi ${asc?'terkecil':'terbesar'}${fl} di **${p.label}**:\n`+list.map(t=>brTxLine(B,t)).join('\n')+(asc?'':`\nTotal ${list.length} transaksi ini ${share}% dari semua pengeluaran${fl} period itu.`),[`${tx.length} transaksi ${p.label}`]);
+    }
+
+    case'compare':{
+      let a=P.periods[0]||cur,b=P.periods[1];
+      if(!b){if(a.kind==='month')b=brShift(a,-1);else if(a.kind==='week'){const pf=fmtDate(new Date(new Date(a.from+'T00:00:00').getTime()-7*864e5));b={from:pf,to:fmtDate(new Date(new Date(pf+'T00:00:00').getTime()+6*864e5)),label:'minggu sebelumnya',q:'minggu lalu',kind:'week'}}else return out('Sebutin dua periode yang mau dibandingin ya, misalnya "banding Oktober sama November".',[])}
+      // compare newer vs older
+      if(a.from<b.from){const t=a;a=b;b=t}
+      const ta=brFilter(B,f,a),tbFull=brFilter(B,f,b);const sa=brSum(ta),sbFull=brSum(tbFull);
+      // If the newer period is still running, compare at the same day-of-period (fair comparison)
+      const pace=a.kind==='month'&&b.kind==='month'?brPace(a):null;
+      let tb=tbFull,text;
+      if(pace){
+        const cut=fmtDate(new Date(new Date(b.from+'T00:00:00').getTime()+(pace.elapsed-1)*864e5));
+        tb=tbFull.filter(t=>t.date<=cut);const sb=brSum(tb);const d=sa-sb;const dp=brPct(sa,sb);
+        text=`Sampai hari ke-${pace.elapsed}${fl}: ${a.label} **${idr(sa)}** vs ${b.label} di titik yang sama **${idr(sb)}**.\n`;
+        text+=sb?(Math.abs(dp)<3?'Hampir sama.':`Kamu ${d>0?'lebih boros':'lebih hemat'} **${idr(Math.abs(d))}** (${d>0?'+':'-'}${Math.abs(dp)}%).`):`${b.label} di titik itu belum ada pengeluaran.`;
+        text+=`\n${b.label} full sebulan: ${idr(sbFull)}.`;
+      }else{
+        const sb=sbFull;const d=sa-sb;const dp=brPct(sa,sb);
+        text=`${a.label}${fl}: **${idr(sa)}** vs ${b.label}: **${idr(sb)}**.\n`;
+        text+=sb?(Math.abs(dp)<3?'Hampir sama.':`${d>0?'Naik':'Turun'} **${Math.abs(dp)}%** (${d>0?'+':'-'}${idr(Math.abs(d))}).`):'Period pembandingnya belum ada pengeluaran.';
+      }
+      if(!f.group&&!f.sub){
+        const ga=brGroupBy(B,ta,'category'),gb=brGroupBy(B,tb,'category');
+        const names=new Set([...ga,...gb].map(r=>r.name));
+        const deltas=[...names].map(nm=>({nm,d:((ga.find(r=>r.name===nm)||{}).total||0)-((gb.find(r=>r.name===nm)||{}).total||0)})).filter(x=>x.d!==0).sort((x,y)=>Math.abs(y.d)-Math.abs(x.d)).slice(0,3);
+        if(deltas.length)text+=`\nYang paling berubah${pace?' (di titik yang sama)':''}:\n`+deltas.map(x=>`- ${x.nm}: ${x.d>0?'+':'-'}${idr(Math.abs(x.d))}`).join('\n');
+      }
+      return out(text,[`${ta.length} transaksi ${a.label}`,`${tbFull.length} transaksi ${b.label}`],[{label:`Rincian ${a.label}`,q:`rincian ${fq} ${a.q}`}]);
+    }
+
+    case'trend':{
+      const n=p.kind==='range'?p.months:p.kind==='year'?12:6;
+      const end=p.kind==='range'?cur:p.kind==='year'?brMonthP(12,p.y):p;
+      const rows=[];for(let i=n-1;i>=0;i--){const q=brShift(end,-i);if(B.first&&q.to<B.first)continue;rows.push({p:q,total:brSum(brFilter(B,f,q))})}
+      if(!rows.length)return out(`Belum ada data${fl} buat periode itu.`,[]);
+      const mx=rows.reduce((a,b)=>b.total>a.total?b:a),mn=rows.reduce((a,b)=>b.total<a.total?b:a);
+      const avg=Math.round(rows.reduce((s,r)=>s+r.total,0)/rows.length);
+      let text=`Tren pengeluaran${fl} ${rows.length} bulan:\n`+rows.map(r=>`- ${r.p.label}: ${idr(r.total)}${r===mx&&rows.length>1?' (tertinggi)':r===mn&&rows.length>1?' (terendah)':''}${brPace(r.p)?' (masih jalan)':''}`).join('\n');
+      text+=`\nRata-rata ${idr(avg)}/bulan.`;
+      const done=rows.filter(r=>!brPace(r.p));
+      if(done.length>=3){const l=done.slice(-3);if(l[0].total<l[1].total&&l[1].total<l[2].total)text+=' 3 bulan terakhir naik terus, perlu diwaspadai.';else if(l[0].total>l[1].total&&l[1].total>l[2].total)text+=' 3 bulan terakhir turun terus, mantap.'}
+      return out(text,rows.map(r=>r.p.label).slice(0,1).concat(rows.length>1?[`s/d ${rows[rows.length-1].p.label}`]:[]));
+    }
+
+    case'budget':{
+      if(p.kind!=='month')return out('Budget dihitung per bulan. Sebutin bulannya ya, misalnya "budget Desember".',[]);
+      let br=getCategoryBrakes({txs:B.txs,groups:B.groups,subCats:B.subCats,budgets:B.budgets,month:p.m,year:p.y});
+      if(f.group)br=br.filter(x=>x.group.id===f.group.id&&(!f.sub||x.subCategoryId===f.sub.id));
+      if(!br.length)return out(`Belum ada budget${fl} buat ${p.label}. Set dulu di menu Master > Budget ya.`,[]);
+      const over=br.filter(x=>x.status==='over');
+      const line=x=>`- **${x.displayName}**: kepake ${Math.round(x.usage*100)}% (${idr(x.spent)} dari ${idr(x.budget)}). ${x.status==='over'?`Over ${idr(-x.remaining)}.`:brPace(p)?`Sisa ${idr(x.remaining)}, aman ${idr(x.safePerDay)}/hari.`:`Sisa ${idr(x.remaining)}.`}`;
+      let text=over.length?`${over.length} budget udah jebol di ${p.label}:\n`:`Status budget **${p.label}** (paling mepet di atas):\n`;
+      text+=br.slice(0,5).map(line).join('\n');
+      const pace=brPace(p);
+      if(pace){const risky=br.filter(x=>x.status!=='over'&&x.forecast>x.budget);if(risky.length)text+=`\nKalau pace-nya begini, ${risky.map(x=>x.displayName).join(', ')} bakal ikut lewat budget sebelum tanggal 24.`}
+      return out(text,[`${br.length} budget ${p.label}`],[{label:'Prediksi akhir bulan',q:`prediksi akhir bulan ${pq}`}]);
+    }
+
+    case'forecast':{
+      const pace=p.kind==='month'?brPace(p):null;
+      const tx=brFilter(B,f,p);const total=brSum(tx);
+      if(!pace)return out(`${p.label} ${p.to<tod()?'udah selesai':'belum mulai'}. Total${fl} di period itu ${idr(total)}.`,[`${tx.length} transaksi ${p.label}`]);
+      const perDay=Math.round(total/pace.elapsed);const fc=perDay*pace.total;
+      let text=`Sampai hari ini (hari ke-${pace.elapsed} dari ${pace.total}) kamu udah keluar **${idr(total)}**${fl}, rata-rata ${idr(perDay)}/hari.\nKalau pace-nya sama, akhir ${p.label} bakal sekitar **${idr(fc)}**.`;
+      const base=brBaseline(B,f,p);if(base)text+=brVs(fc,base.avg,`rata-rata ${base.n} bulan`);
+      if(!brHasFilter(f)){const c=getFinanceCoach({txs:B.txs,budgets:B.budgets,month:p.m,year:p.y});
+        if(c.target){text+=fc>c.target?`\nItu lewat target budget (${idr(c.target)}). Biar aman, maksimal ${idr(c.safeToday)}/hari sampai tanggal 24.`:`\nMasih di bawah target budget (${idr(c.target)}). Sisa aman ${idr(c.safeToday)}/hari.`}}
+      return out(text,[`${tx.length} transaksi ${p.label}`],[{label:'Budget mana yang mepet?',q:`budget ${pq}`}]);
+    }
+
+    case'average':{
+      const tx=brFilter(B,f,p);const total=brSum(tx);
+      const pace=p.kind==='month'?brPace(p):null;
+      const days=pace?pace.elapsed:Math.max(brDays(p.from,p.to<tod()?p.to:tod())+1,1);
+      let text=`Rata-rata pengeluaran${fl} di **${p.label}**: **${idr(Math.round(total/days))}/hari** (${idr(total)} dalam ${days} hari), atau ${idr(tx.length?Math.round(total/tx.length):0)} per transaksi.`;
+      const base=brBaseline(B,f,p);if(base){const bd=Math.round(base.avg/30);text+=brVs(Math.round(total/days),bd,'rata-rata harian biasanya')}
+      return out(text,[`${tx.length} transaksi ${p.label}`]);
+    }
+
+    case'who':{
+      const tx=brFilter(B,{...f,person:null},p);const total=brSum(tx);
+      if(!tx.length)return out(`Belum ada pengeluaran${fl} di ${p.label}.`,[]);
+      const rows=brGroupBy(B,tx,'person');
+      return out(`Pengeluaran${brFilterLabel({...f,person:null})} **${p.label}** per orang:\n`+rows.map(r=>`- **${r.name}**: ${idr(r.total)} (${Math.round(r.total/total*100)}%, ${r.count} transaksi)`).join('\n'),[`${tx.length} transaksi ${p.label}`]);
+    }
+
+    case'last':{
+      if(!brHasFilter(f)){const t=[...B.txs].sort((a,b)=>b.date.localeCompare(a.date))[0];if(!t)return out('Belum ada transaksi sama sekali.',[]);return out(`Transaksi terakhir: **${t.description}** ${idr(t.amount)} tanggal ${brLongDate(t.date)}${t.created_by?` oleh ${t.created_by}`:''}.`,[])}
+      const tx=brFilter(B,f,P.hasPeriod?p:null).sort((a,b)=>b.date.localeCompare(a.date));
+      if(!tx.length)return out(`Aku gak nemu transaksi${fl}${P.hasPeriod?' di '+p.label:''}.`,[]);
+      const t=tx[0];const ago=brDays(t.date,tod());
+      let text=`Terakhir${fl}: **${t.description}** ${idr(t.amount)} tanggal ${brLongDate(t.date)} (${ago===0?'hari ini':ago===1?'kemarin':ago+' hari lalu'}).`;
+      const dates=[...new Set(tx.map(x=>x.date))].sort();
+      if(dates.length>=3){const gaps=[];for(let i=1;i<dates.length;i++)gaps.push(brDays(dates[i-1],dates[i]));const g=Math.round(gaps.reduce((a,b)=>a+b,0)/gaps.length);text+=`\nDari ${tx.length} transaksi, biasanya kamu ke sini tiap ~${g} hari${ago>g*1.5&&g>0?', jadi kali ini udah lebih lama dari biasanya':''}.`}
+      return out(text,[`${tx.length} transaksi cocok`]);
+    }
+
+    case'count':{
+      const tx=brFilter(B,f,p);const total=brSum(tx);
+      let text=`Di **${p.label}** ada **${tx.length} transaksi**${fl}, total ${idr(total)}.`;
+      if(tx.length&&p.kind==='month'){const pace=brPace(p);const days=pace?pace.elapsed:brDays(p.from,p.to)+1;text+=` Kira-kira ${Math.round(tx.length/days*7*10)/10}x per minggu.`;
+        const prevP=brShift(p,-1);const pc=brFilter(B,f,prevP).length;if(pc)text+=` Bulan sebelumnya ${pc}x.`}
+      return out(text,[`${tx.length} transaksi ${p.label}`]);
+    }
+
+    case'list':default:{
+      const tx=brFilter(B,f,P.hasPeriod?p:null).sort((a,b)=>b.date.localeCompare(a.date));
+      if(!tx.length)return out(`Belum ada transaksi${fl}${P.hasPeriod?' di '+p.label:''}.`,[]);
+      const k=P.n||5;
+      return out(`${Math.min(k,tx.length)} transaksi terbaru${fl}${P.hasPeriod?' di **'+p.label+'**':''}:\n`+tx.slice(0,k).map(t=>brTxLine(B,t)).join('\n')+(tx.length>k?`\nMasih ada ${tx.length-k} lagi, total semuanya ${idr(brSum(tx))}.`:''),[`${tx.length} transaksi cocok`]);
+    }
+  }
+};
+
+// ── ASK (chat UI on top of Trackr Brain) ────────────────────────────────
+// Minimal formatting: keep line breaks, render **bold**
+const renderAI=t=>String(t).split(/(\*\*[^*]+\*\*)/g).map((part,i)=>part.startsWith('**')&&part.endsWith('**')?<b key={i} style={{color:'var(--t1)'}}>{part.slice(2,-2)}</b>:part);
+
+function AskAI({msgs,setMsgs,onClose,data,onTeach}){
+  const [q,setQ]=useState('');
+  const [busy,setBusy]=useState(false);
+  const endRef=useRef(null);
+  const brain=useMemo(()=>buildBrain(data),[data.txs,data.groups,data.subCats,data.sources,data.budgets,data.me,data.words]);
+  useEffect(()=>{if(endRef.current)endRef.current.scrollIntoView({behavior:'smooth',block:'end'})},[msgs,busy]);
+
+  // text = what the brain parses; label = what is shown in the user bubble (chips)
+  const ask=(text,label)=>{
+    const question=(text!==undefined?text:q).trim();
+    if(!question||busy)return;
+    const lastCtx=[...msgs].reverse().find(m=>m.ctx)?.ctx||null;
+    setMsgs(m=>[...m,{role:'user',content:label||question}]);
+    setQ('');setBusy(true);
+    // short "thinking" pause so it reads like a conversation
+    setTimeout(()=>{
+      let res;
+      try{res=brAnswer(question,brain,lastCtx)}
+      catch(e){console.error(e);res={text:'Waduh, ada yang error waktu aku ngecek datanya. Coba tanya dengan kalimat lain ya.',error:true}}
+      if(res.teach&&onTeach)onTeach(res.teach);
+      setMsgs(m=>[...m,{role:'assistant',content:res.text,steps:res.steps||[],chips:res.chips||[],ctx:res.ctx||null,error:!!res.error}]);
+      setBusy(false);
+    },350+Math.random()*450);
+  };
+
+  const starters=[
+    {label:'Bulan ini paling boros di mana?',q:'bulan ini paling boros di mana'},
+    {label:'Banding bulan ini sama bulan lalu',q:'banding bulan ini sama bulan lalu'},
+    {label:'Budget mana yang paling mepet?',q:'budget mana yang paling mepet'},
+    {label:'Akhir bulan bakal habis berapa?',q:'akhir bulan bakal habis berapa'},
+    {label:'Tren 6 bulan terakhir',q:'tren 6 bulan terakhir'},
+    ...(brain.topWords[0]?[{label:`Kapan terakhir ${brain.topWords[0]}?`,q:`kapan terakhir ${brain.topWords[0]}`}]:[]),
+  ];
+  const lastIdx=msgs.length-1;
+
+  return(
+    <div style={{position:'fixed',inset:0,zIndex:300,background:'var(--bg)'}}>
+      <div style={{maxWidth:640,height:'100%',margin:'0 auto',display:'flex',flexDirection:'column'}}>
+        {/* Header */}
+        <div style={{display:'flex',alignItems:'center',gap:10,padding:'calc(12px + env(safe-area-inset-top,0px)) 16px 12px',borderBottom:'.5px solid var(--b1)'}}>
+          <div style={{width:34,height:34,borderRadius:10,background:'var(--abg)',display:'flex',alignItems:'center',justifyContent:'center'}}><Ic n="spark" s={18} c="var(--a)"/></div>
+          <div style={{flex:1,minWidth:0}}>
+            <div style={{fontFamily:'var(--fh)',fontSize:17,fontWeight:700}}>Tanya Trackr</div>
+            <div style={{fontSize:11,color:'var(--t3)'}}>Jawaban dari data transaksi kamu</div>
+          </div>
+          {msgs.length>0&&!busy&&<button onClick={()=>setMsgs([])} style={{background:'none',border:'none',color:'var(--t2)',fontSize:12,cursor:'pointer',padding:6}}>Clear</button>}
+          <div className="icon-btn" onClick={onClose} aria-label="Tutup"><Ic n="x" s={16}/></div>
+        </div>
+
+        {/* Messages */}
+        <div style={{flex:1,overflowY:'auto',WebkitOverflowScrolling:'touch',padding:'16px 16px 8px'}}>
+          {msgs.length===0&&(
+            <div className="fade">
+              <div style={{fontSize:14,color:'var(--t2)',lineHeight:1.5,marginBottom:6}}>Tanya apa aja soal pengeluaran kamu, pakai bahasa santai juga bisa.</div>
+              {brain.first&&<div style={{fontSize:12,color:'var(--t3)',lineHeight:1.5,marginBottom:14}}>Aku udah pelajari {brain.txs.length.toLocaleString('id-ID')} transaksi kamu sejak {brLongDate(brain.first)}, termasuk {brain.vocab.size} kata dari deskripsi transaksi.</div>}
+              <div style={{display:'flex',flexDirection:'column',gap:8}}>
+                {starters.map(sg=>(
+                  <div key={sg.q} onClick={()=>ask(sg.q,sg.label)} style={{background:'var(--bg2)',border:'.5px solid var(--b1)',borderRadius:12,padding:'11px 14px',fontSize:13,color:'var(--t1)',cursor:'pointer'}}>{sg.label}</div>
+                ))}
+              </div>
+            </div>
+          )}
+          {msgs.map((m,i)=>m.role==='user'?(
+            <div key={i} style={{display:'flex',justifyContent:'flex-end',marginBottom:10}}>
+              <div style={{maxWidth:'85%',background:'var(--a)',color:'#0a0a0a',borderRadius:'16px 16px 4px 16px',padding:'10px 14px',fontSize:14,lineHeight:1.45,whiteSpace:'pre-wrap',wordBreak:'break-word'}}>{m.content}</div>
+            </div>
+          ):(
+            <div key={i} style={{display:'flex',justifyContent:'flex-start',marginBottom:12}}>
+              <div style={{maxWidth:'92%'}}>
+                <div style={{background:m.error?'var(--redbg)':'var(--bg2)',border:`.5px solid ${m.error?'rgba(255,77,77,.25)':'var(--b1)'}`,color:m.error?'var(--red)':'var(--t1)',borderRadius:'16px 16px 16px 4px',padding:'10px 14px',fontSize:14,lineHeight:1.55,whiteSpace:'pre-wrap',wordBreak:'break-word'}}>{m.error?m.content:renderAI(m.content)}</div>
+                {m.steps&&m.steps.length>0&&<div style={{fontSize:10,color:'var(--t3)',marginTop:4,paddingLeft:4,lineHeight:1.4}}>Dicek: {m.steps.join(', ')}</div>}
+                {i===lastIdx&&!busy&&m.chips&&m.chips.length>0&&(
+                  <div style={{display:'flex',flexWrap:'wrap',gap:6,marginTop:8}}>
+                    {m.chips.map((c,k)=><div key={k} className="chip" onClick={()=>ask(c.q,c.label)} style={{fontSize:12,padding:'6px 12px'}}>{c.label}</div>)}
+                  </div>
+                )}
+              </div>
+            </div>
+          ))}
+          {busy&&(
+            <div style={{display:'flex',marginBottom:12}}>
+              <div style={{background:'var(--bg2)',border:'.5px solid var(--b1)',borderRadius:'16px 16px 16px 4px',padding:'10px 14px',fontSize:13,color:'var(--t2)',display:'flex',alignItems:'center',gap:8}}>
+                <span className="sync-dot spin"/>Lagi ngecek data...
+              </div>
+            </div>
+          )}
+          <div ref={endRef}/>
+        </div>
+
+        {/* Input */}
+        <div style={{display:'flex',gap:8,padding:'10px 16px calc(10px + env(safe-area-inset-bottom,0px))',borderTop:'.5px solid var(--b1)',background:'var(--bg)'}}>
+          <input className="fi" placeholder="Tanya soal pengeluaran..." value={q} maxLength={300}
+            onChange={e=>setQ(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();ask()}}}
+            style={{flex:1,padding:'12px 14px',fontSize:15}}/>
+          <button onClick={()=>ask()} disabled={!q.trim()||busy} aria-label="Kirim"
+            style={{width:48,flexShrink:0,borderRadius:'var(--rs)',border:'none',background:q.trim()&&!busy?'var(--a)':'var(--bg3)',display:'flex',alignItems:'center',justifyContent:'center',cursor:'pointer'}}>
+            <Ic n="send" s={18} c={q.trim()&&!busy?'#0a0a0a':'var(--t3)'}/>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ── APP ───────────────────────────────────────────────────────────────
 function App(){
   const [user,setUser]=useState(()=>getSession());
   const [tab,setTab]=useState('dash');
   const [histFilter,setHistFilter]=useState(null);
   const [showAdd,setShowAdd]=useState(false);
+  const [showAI,setShowAI]=useState(false);
+  const [aiMsgs,setAiMsgs]=useState([]);
+  const [brainWords,setBrainWords]=useState([]);
+  const legacyDone=useRef(false);
   const [editTxItem,setEditTxItem]=useState(null);
   const [txs,setTxs]=useState([]);
   const [groups,setGroups]=useState([]);
@@ -2566,29 +3121,76 @@ function App(){
   const [toast,setToast]=useState(null);
   const showT=useCallback((msg,icon='✓')=>{setToast({msg,icon});setTimeout(()=>setToast(null),2500)},[]);
 
-  const load=useCallback(async(uid)=>{
+  // opts.silent = background auto-refresh: skip while saving, no error toast
+  const load=useCallback(async(uid,opts={})=>{
     if(!uid)return;
+    if(opts.silent&&writeState.pending>0)return;
+    const seq=writeState.seq;
     setSyncing(true);
     try{
-      const [t,g,b,s,sc]=await Promise.all([
-        db.get('transactions','order=date.desc,created_at.desc&select=*'),
+      const [t,g,b,s,sc,bw]=await Promise.all([
+        db.getAll('transactions','order=date.desc,created_at.desc,id.desc&select=*'),
         db.get('groups','order=created_at.asc&select=*'),
         db.get('budgets','order=created_at.asc&select=*'),
         db.get('sources','order=created_at.asc&select=*'),
         db.get('sub_categories','order=created_at.asc&select=*'),
+        // optional table: if brain_words doesn't exist yet, the rest of the app still loads
+        db.get('brain_words','select=word,kind,target_id').catch(()=>null),
       ]);
+      // A save happened while fetching: this data may be stale, don't let it overwrite the UI
+      if(seq!==writeState.seq){
+        setSyncing(false);
+        if(!opts.silent&&(opts.retry||0)<2)setTimeout(()=>load(uid,{...opts,retry:(opts.retry||0)+1}),500);
+        return;
+      }
       setTxs(t);setGroups(g);setBudgets(b);setSources(s);setSubCats(sc);
-    }catch{showT('Sync failed','⚠️')}
+      if(bw){
+        setBrainWords(bw);
+        // one-time: upload words taught on this device before syncing existed
+        if(!legacyDone.current){
+          legacyDone.current=true;
+          const legacy=brLegacyWords().filter(w=>!bw.some(x=>x.word===w.word));
+          if(legacy.length){
+            const rows=legacy.map(w=>({...w,created_by:getSession()?.displayName||null}));
+            db.upsert('brain_words',rows).then(()=>{try{localStorage.removeItem(BR_LEGACY_KEY)}catch{};setBrainWords(ws=>[...ws.filter(x=>!rows.some(r=>r.word===x.word)),...rows])}).catch(()=>{});
+          }else{try{localStorage.removeItem(BR_LEGACY_KEY)}catch{}}
+        }
+      }
+    }catch{if(!opts.silent)showT('Sync failed','⚠️')}
     setSyncing(false);setLoading(false);
   },[]);
 
   useEffect(()=>{if(user)load(user.id);else setLoading(false)},[user]);
 
+  // Auto-refresh: when the app comes back to foreground, and every 60s while visible
+  useEffect(()=>{
+    if(!user)return;
+    let last=Date.now();
+    const bg=()=>{
+      if(document.visibilityState!=='visible')return;
+      if(Date.now()-last<15000)return;
+      last=Date.now();
+      load(user.id,{silent:true});
+    };
+    const iv=setInterval(bg,60000);
+    document.addEventListener('visibilitychange',bg);
+    window.addEventListener('focus',bg);
+    return()=>{clearInterval(iv);document.removeEventListener('visibilitychange',bg);window.removeEventListener('focus',bg)};
+  },[user,load]);
+
   const login=useCallback(u=>{setUser(u);setTab('dash')},[]);
-  const resetState=useCallback(()=>{setUser(null);setTxs([]);setGroups([]);setBudgets([]);setSources([]);setSubCats([])},[]);
+  const resetState=useCallback(()=>{setUser(null);setAiMsgs([]);setShowAI(false);setBrainWords([]);legacyDone.current=false;setTxs([]);setGroups([]);setBudgets([]);setSources([]);setSubCats([])},[]);
   const logout=useCallback(async()=>{await authApi.signOut();clearSession();resetState()},[resetState]);
   // Refresh token rejected (revoked/expired) -> back to Login
   useEffect(()=>{authEvents.onExpired=()=>{resetState();showT('Session expired, please sign in again','⚠️')};return()=>{authEvents.onExpired=null}},[resetState]);
+
+  // Taught word: use it right away, save for every device in the background
+  const teachWord=useCallback(w=>{
+    let prev;
+    const row={...w,created_by:user?user.displayName:null};
+    setBrainWords(ws=>{prev=ws;return[...ws.filter(x=>x.word!==w.word),row]});
+    db.upsert('brain_words',row).catch(()=>{setBrainWords(prev||[]);showT('Kata gagal disimpan, coba ajarin lagi nanti','⚠️')});
+  },[user]);
 
   // Optimistic updates: update UI immediately, sync to Supabase in background.
   const addTx=useCallback(tx=>{
@@ -2636,27 +3238,29 @@ function App(){
         ))}
         <div className="sb-spacer"/>
         <div className="sb-divider"/>
+        <div className="sb-item" onClick={()=>setShowAI(true)}><Ic n="spark" s={18}/>Tanya AI</div>
         <div className="sb-item" onClick={logout}><Ic n="out" s={18}/>Sign Out</div>
       </div>
 
       {/* Main content */}
       <div className="main-wrap">
-        {tab==='dash'&&<Dashboard txs={txs} groups={groups} subCats={subCats} budgets={budgets} sources={sources} onRefresh={()=>load(user.id)} syncing={syncing} onEditTx={setEditTxItem} onOverBudgetClick={(filter)=>{setHistFilter(filter);setTab('hist');}}/>}
+        {tab==='dash'&&<Dashboard txs={txs} groups={groups} subCats={subCats} budgets={budgets} sources={sources} onRefresh={()=>load(user.id)} syncing={syncing} onEditTx={setEditTxItem} onOverBudgetClick={(filter)=>{setHistFilter(filter);setTab('hist');}} onAskAI={()=>setShowAI(true)}/>}
         {tab==='hist'&&<History txs={txs} groups={groups} subCats={subCats} sources={sources} onDelete={delTx} onEdit={setEditTxItem} initialFilter={histFilter} onMounted={()=>setHistFilter(null)}/>}
-        {tab==='analysis'&&<SpendAnalysis txs={txs} groups={groups} budgets={budgets} subCats={subCats}/>}
+        {tab==='analysis'&&<SpendAnalysis txs={txs} groups={groups} budgets={budgets} subCats={subCats} onAskAI={()=>setShowAI(true)}/>}
         {tab==='master'&&<Master groups={groups} setGroups={setGroups} budgets={budgets} setBudgets={setBudgets} sources={sources} setSources={setSources} subCats={subCats} setSubCats={setSubCats} currentUser={user}/>}
         {tab==='profile'&&<Profile currentUser={user} txs={txs} onRefresh={()=>load(user.id)} onLogout={logout}/>}
       </div>
 
       {/* Mobile bottom nav */}
-      <nav className="bottom-nav" style={{justifyContent:'space-around'}}>
-        <div className={`nav-item ${tab==='dash'?'active':''}`} onClick={()=>setTab('dash')}><Ic n="home"/><span>Overview</span></div>
-        <div className={`nav-item ${tab==='hist'?'active':''}`} onClick={()=>setTab('hist')}><Ic n="hist"/><span>History</span></div>
-        <div className="nav-fab" onClick={()=>setShowAdd(true)} style={{margin:'0 2px'}}><Ic n="plus"/></div>
-        <div className={`nav-item ${tab==='analysis'?'active':''}`} onClick={()=>setTab('analysis')}><Ic n="chart"/><span>Analysis</span></div>
-        <div className={`nav-item ${tab==='profile'?'active':''}`} onClick={()=>setTab('profile')}><Ic n="user"/><span style={{color:tab==='profile'?'var(--a)':'var(--t3)'}}>{user.displayName.split(' ')[0]}</span></div>
+      <nav className="bottom-nav">
+        <div className={`nav-item ${tab==='dash'?'active':''}`} onClick={()=>setTab('dash')} aria-label="Overview"><Ic n="home"/><div className="nav-dot"/></div>
+        <div className={`nav-item ${tab==='hist'?'active':''}`} onClick={()=>setTab('hist')} aria-label="History"><Ic n="hist"/><div className="nav-dot"/></div>
+        <div className="nav-fab" onClick={()=>setShowAdd(true)} aria-label="Add transaction"><Ic n="plus"/></div>
+        <div className={`nav-item ${tab==='analysis'?'active':''}`} onClick={()=>setTab('analysis')} aria-label="Analysis"><Ic n="chart"/><div className="nav-dot"/></div>
+        <div className={`nav-item ${tab==='profile'?'active':''}`} onClick={()=>setTab('profile')} aria-label="Profile"><Ic n="user"/><div className="nav-dot"/></div>
       </nav>
 
+      {showAI&&<AskAI msgs={aiMsgs} setMsgs={setAiMsgs} onClose={()=>setShowAI(false)} onTeach={teachWord} data={{txs,groups,subCats,sources,budgets,me:user.displayName,words:brainWords}}/>}
       {showAdd&&<AddTx groups={groups} subCats={subCats} sources={sources} userId={user.id} createdBy={user.displayName} onSave={addTx} onClose={()=>setShowAdd(false)}/>}
       {editTxItem&&<EditTx tx={editTxItem} groups={groups} subCats={subCats} sources={sources} onSave={updateTx} onClose={()=>setEditTxItem(null)}/>}
     </>
