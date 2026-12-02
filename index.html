@@ -205,13 +205,70 @@ const {useState,useEffect,useRef,useCallback,useMemo}=React;
 // ── CONFIG ────────────────────────────────────────────────────────────
 const SB='https://rmakfsanjglskpfxjuxb.supabase.co';
 const KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJtYWtmc2Fuamdsc2twZnhqdXhiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODAyNzMzNDgsImV4cCI6MjA5NTg0OTM0OH0.caR3bxyW95xZ2YibztnV6du-TiRhQHn8ppDBr85yTaM';
-const H={'Content-Type':'application/json','apikey':KEY,'Authorization':'Bearer '+KEY};
+// ── AUTH (Supabase Auth) ──────────────────────────────────────────────
+// Session shape in localStorage 'ts':
+// {access_token, refresh_token, expires_at, authId, id, username, displayName, avatar}
+const getSession=()=>{try{const s=JSON.parse(localStorage.getItem('ts')||'null');return s&&s.refresh_token?s:null}catch{return null}};
+const setSession=u=>localStorage.setItem('ts',JSON.stringify(u));
+const clearSession=()=>localStorage.removeItem('ts');
+const authErrMsg=async r=>{try{const j=await r.json();return j.error_description||j.msg||j.message||j.error||''}catch{return ''}};
+const tokenExpiry=d=>d.expires_at||Math.floor(Date.now()/1000)+(d.expires_in||3600);
+
+const authApi={
+  async signIn(email,password){
+    const r=await fetch(`${SB}/auth/v1/token?grant_type=password`,{method:'POST',headers:{'Content-Type':'application/json','apikey':KEY},body:JSON.stringify({email,password})});
+    if(!r.ok){const e=new Error(await authErrMsg(r));e.status=r.status;throw e}
+    return r.json();
+  },
+  async refresh(refresh_token){
+    const r=await fetch(`${SB}/auth/v1/token?grant_type=refresh_token`,{method:'POST',headers:{'Content-Type':'application/json','apikey':KEY},body:JSON.stringify({refresh_token})});
+    if(!r.ok){const e=new Error(await authErrMsg(r));e.status=r.status;throw e}
+    return r.json();
+  },
+  async updatePassword(password){
+    const r=await authFetch(`${SB}/auth/v1/user`,{method:'PUT',body:JSON.stringify({password})});
+    if(!r.ok)throw new Error(await authErrMsg(r));
+    return true;
+  },
+  // scope=local: only end THIS device's session (default 'global' would log out every device)
+  async signOut(){try{await authFetch(`${SB}/auth/v1/logout?scope=local`,{method:'POST'})}catch{}}
+};
+
+// One shared refresh at a time, so parallel requests don't each burn the refresh token
+let refreshing=null;
+const refreshSession=()=>{
+  const s=getSession();
+  if(!s)return Promise.reject(new Error('No session'));
+  if(!refreshing){
+    refreshing=authApi.refresh(s.refresh_token)
+      .then(d=>{const ns={...getSession(),access_token:d.access_token,refresh_token:d.refresh_token,expires_at:tokenExpiry(d)};setSession(ns);return ns})
+      .finally(()=>{refreshing=null});
+  }
+  return refreshing;
+};
+// App registers a handler here to send the user back to Login when the session can't be renewed
+const authEvents={onExpired:null};
+const authFetch=async(url,opts={},retried=false)=>{
+  let s=getSession();
+  if(s&&s.expires_at&&s.expires_at*1000-Date.now()<60000){try{s=await refreshSession()}catch{}}
+  const headers={'Content-Type':'application/json','apikey':KEY,'Authorization':'Bearer '+(s?.access_token||KEY),...(opts.headers||{})};
+  const r=await fetch(url,{...opts,headers});
+  if(r.status===401&&s&&!retried){
+    try{await refreshSession();return authFetch(url,opts,true)}
+    catch(e){
+      // Only log out when the auth server actually REJECTS the refresh token.
+      // Network errors / 5xx keep the session; the next request just tries again.
+      if(e.status===400||e.status===401){clearSession();if(authEvents.onExpired)authEvents.onExpired()}
+    }
+  }
+  return r;
+};
 
 const db={
-  async get(t,q=''){const r=await fetch(`${SB}/rest/v1/${t}?${q}`,{headers:{...H,'Prefer':'return=representation'}});if(!r.ok)throw new Error(await r.text());return r.json()},
-  async post(t,b){const r=await fetch(`${SB}/rest/v1/${t}`,{method:'POST',headers:{...H,'Prefer':'return=representation'},body:JSON.stringify(b)});if(!r.ok)throw new Error(await r.text());return r.json()},
-  async patch(t,id,b){const r=await fetch(`${SB}/rest/v1/${t}?id=eq.${id}`,{method:'PATCH',headers:{...H,'Prefer':'return=representation'},body:JSON.stringify(b)});if(!r.ok)throw new Error(await r.text());return r.json()},
-  async del(t,id){const r=await fetch(`${SB}/rest/v1/${t}?id=eq.${id}`,{method:'DELETE',headers:H});if(!r.ok)throw new Error(await r.text());return true}
+  async get(t,q=''){const r=await authFetch(`${SB}/rest/v1/${t}?${q}`,{headers:{'Prefer':'return=representation'}});if(!r.ok)throw new Error(await r.text());return r.json()},
+  async post(t,b){const r=await authFetch(`${SB}/rest/v1/${t}`,{method:'POST',headers:{'Prefer':'return=representation'},body:JSON.stringify(b)});if(!r.ok)throw new Error(await r.text());return r.json()},
+  async patch(t,id,b){const r=await authFetch(`${SB}/rest/v1/${t}?id=eq.${id}`,{method:'PATCH',headers:{'Prefer':'return=representation'},body:JSON.stringify(b)});if(!r.ok)throw new Error(await r.text());return r.json()},
+  async del(t,id){const r=await authFetch(`${SB}/rest/v1/${t}?id=eq.${id}`,{method:'DELETE'});if(!r.ok)throw new Error(await r.text());return true}
 };
 
 // ── UTILS ─────────────────────────────────────────────────────────────
@@ -225,10 +282,6 @@ const COLORS=['#c8f560','#a8e040','#4d9fff','#0ea5e9','#ff4d4d','#ff7043','#ffb3
 const EMOJIS=['🏠','🍔','🚗','💊','🎮','✈️','👕','🎓','💼','☕','🛒','🏋️'];
 const AVATARS=['😊','👨','👩','🧑','👦','👧','🧔','👱','🙋','🤵','👰','🧕'];
 
-const getSession=()=>{try{return JSON.parse(localStorage.getItem('ts')||'null')}catch{return null}};
-const setSession=u=>localStorage.setItem('ts',JSON.stringify(u));
-const clearSession=()=>localStorage.removeItem('ts');
-const hash=p=>btoa(encodeURIComponent(p+'trackr_salt_2025'));
 // Returns the current active period month (1-indexed):
 // if today >= 25, period = next month; else period = current month
 const getActivePeriodMonth=()=>{const d=new Date();if(d.getDate()<25)return d.getMonth()+1;return d.getMonth()===11?1:d.getMonth()+2;};
@@ -375,14 +428,23 @@ function Login({onLogin}){
   const go=async()=>{
     if(!u.trim()||!p){setErr('Fill in all fields');return}
     setLoading(true);setErr('');
+    let d;
     try{
-      const rows=await db.get('users',`username=eq.${encodeURIComponent(u.trim().toLowerCase())}&select=*`);
-      if(!rows.length){setErr('Username not found');setLoading(false);return}
+      d=await authApi.signIn(u.trim().toLowerCase(),p);
+    }catch(e){
+      setErr(e.status===400?'Wrong email or password':'Connection error. Check internet.');
+      setLoading(false);return;
+    }
+    // Token first, so the profile lookup below runs as this user (RLS)
+    const base={access_token:d.access_token,refresh_token:d.refresh_token,expires_at:tokenExpiry(d),authId:d.user.id};
+    setSession(base);
+    try{
+      const rows=await db.get('users',`auth_id=eq.${d.user.id}&select=id,username,display_name,avatar`);
+      if(!rows.length){clearSession();setErr('Account not linked to Trackr yet');setLoading(false);return}
       const row=rows[0];
-      if(row.password!==hash(p)){setErr('Wrong password');setLoading(false);return}
-      const sess={id:row.id,username:row.username,displayName:row.display_name,avatar:row.avatar};
+      const sess={...base,id:row.id,username:row.username,displayName:row.display_name,avatar:row.avatar};
       setSession(sess);onLogin(sess);
-    }catch{setErr('Connection error. Check internet.')}
+    }catch{clearSession();setErr('Connection error. Check internet.')}
     setLoading(false);
   };
 
@@ -396,12 +458,12 @@ function Login({onLogin}){
       <div style={{background:'var(--bg2)',border:'.5px solid var(--b1)',borderRadius:24,padding:24}}>
         <div style={{fontFamily:'var(--fh)',fontSize:18,fontWeight:700,marginBottom:20}}>Sign In</div>
         {err&&<div style={{background:'var(--redbg)',border:'.5px solid rgba(255,77,77,.2)',borderRadius:10,padding:'10px 14px',fontSize:13,color:'var(--red)',marginBottom:16}}>⚠️ {err}</div>}
-        <div className="fg"><label className="fl">Username</label>
-          <input className="fi" placeholder="Enter username" value={u} onChange={e=>{setU(e.target.value);setErr('')}} onKeyDown={e=>e.key==='Enter'&&go()}/>
+        <div className="fg"><label className="fl">Email</label>
+          <input className="fi" type="email" inputMode="email" autoComplete="email" autoCapitalize="none" placeholder="you@email.com" value={u} onChange={e=>{setU(e.target.value);setErr('')}} onKeyDown={e=>e.key==='Enter'&&go()}/>
         </div>
         <div className="fg"><label className="fl">Password</label>
           <div style={{position:'relative'}}>
-            <input className="fi" type={show?'text':'password'} placeholder="Enter password" value={p} onChange={e=>{setP(e.target.value);setErr('')}} onKeyDown={e=>e.key==='Enter'&&go()} style={{paddingRight:48}}/>
+            <input className="fi" type={show?'text':'password'} autoComplete="current-password" placeholder="Enter password" value={p} onChange={e=>{setP(e.target.value);setErr('')}} onKeyDown={e=>e.key==='Enter'&&go()} style={{paddingRight:48}}/>
             <button onClick={()=>setShow(v=>!v)} style={{position:'absolute',right:14,top:'50%',transform:'translateY(-50%)',background:'none',border:'none',color:'var(--t2)',cursor:'pointer',fontSize:16,padding:4}}>{show?'🙈':'👁️'}</button>
           </div>
         </div>
@@ -1228,34 +1290,22 @@ const Master=React.memo(function Master({groups,setGroups,budgets,setBudgets,sou
   const delBud=async(id)=>{try{await db.del('budgets',id);setBudgets(bs=>bs.filter(b=>b.id!==id));showT('Deleted','🗑')}catch{showT('Failed','⚠️')}};
   const openEditBud=(b)=>{setEditBud(b);setBGid(b.group_id);setBSubId(b.sub_category_id||'');setBAmt(String(b.amount));setBType(b.type);setBFrom(b.date_from||'');setBTo(b.date_to||'');setShowBud(true)};
 
-  const openAddUsr=()=>{setEditUsr(null);setUName('');setUDisp('');setUPass('');setUAv('😊');setUErr('');setShowUsr(true)};
   const openEditUsrFn=(u)=>{setEditUsr(u);setUName(u.username);setUDisp(u.display_name);setUPass('');setUAv(u.avatar);setUErr('');setShowUsr(true)};
+  const isSelf=!!editUsr&&editUsr.id===currentUser.id;
+  // New users are created in Supabase Auth (dashboard) and linked via SQL; the app only edits profiles.
   const addUsr=async()=>{
     setUErr('');
-    if(editUsr){
-      // edit mode - password optional
-      if(!uDisp.trim()){setUErr('Display name required');return}
-      setSaving(true);
-      try{
-        const upd={display_name:uDisp.trim(),avatar:uAv};
-        if(uPass.length>=4) upd.password=hash(uPass);
-        await db.patch('users',editUsr.id,upd);
-        loadUsers();setShowUsr(false);setEditUsr(null);showT('User updated');
-      }catch{showT('Failed','⚠️')}
-      setSaving(false);
-    } else {
-      if(!uName.trim()||!uPass||!uDisp.trim()){setUErr('All fields required');return}
-      if(uPass.length<4){setUErr('Password min. 4 chars');return}
-      setSaving(true);
-      try{
-        const ex=await db.get('users',`username=eq.${encodeURIComponent(uName.trim().toLowerCase())}&select=id`);
-        if(ex.length){setUErr('Username taken');setSaving(false);return}
-        const u={id:'u'+Date.now(),username:uName.trim().toLowerCase(),display_name:uDisp.trim(),password:hash(uPass),avatar:uAv};
-        await db.post('users',u);
-        setUName('');setUDisp('');setUPass('');setUAv('😊');setShowUsr(false);loadUsers();showT('User registered');
-      }catch{showT('Failed','⚠️')}
-      setSaving(false);
-    }
+    if(!editUsr)return;
+    if(!uDisp.trim()){setUErr('Display name required');return}
+    if(uPass&&!isSelf){setUErr('Only the account owner can change this password');return}
+    if(uPass&&uPass.length<6){setUErr('Password min. 6 chars');return}
+    setSaving(true);
+    try{
+      await db.patch('users',editUsr.id,{display_name:uDisp.trim(),avatar:uAv});
+      if(uPass)await authApi.updatePassword(uPass);
+      loadUsers();setShowUsr(false);setEditUsr(null);showT(uPass?'Profile & password updated':'User updated');setUPass('');
+    }catch(e){setUErr(e.message||'Failed')}
+    setSaving(false);
   };
   const delUsr=async(id)=>{if(id===currentUser.id)return;try{await db.del('users',id);loadUsers();showT('Deleted','🗑')}catch{showT('Failed','⚠️')}};
 
@@ -1356,7 +1406,9 @@ const Master=React.memo(function Master({groups,setGroups,budgets,setBudgets,sou
 
       {tab==='users'&&(
         <div className="section">
-          <button className="btn" style={{marginBottom:16}} onClick={openAddUsr}>+ Register New User</button>
+          <div className="card" style={{marginBottom:16,fontSize:12,lineHeight:1.5,color:'var(--t2)'}}>
+            Tambah user baru lewat Supabase Dashboard (Authentication), terus link ke tabel users. Di sini cuma bisa edit nama, avatar, dan password akun sendiri.
+          </div>
           {users.map(u=>(
             <div key={u.id} className="card" style={{display:'flex',alignItems:'center',gap:14,marginBottom:10}}>
               <div style={{width:44,height:44,borderRadius:'50%',background:'var(--bg3)',border:'.5px solid var(--b1)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:22,flexShrink:0}}>{u.avatar}</div>
@@ -1478,17 +1530,16 @@ const Master=React.memo(function Master({groups,setGroups,budgets,setBudgets,sou
         </div>
       )}
 
-      {/* ── MODAL: Register User ── */}
+      {/* ── MODAL: Edit User ── */}
       {showUsr&&(
         <div className="overlay" onClick={e=>e.target===e.currentTarget&&setShowUsr(false)}>
           <div className="modal">
             <div className="modal-body">
               <div className="modal-handle"/>
-              <div className="modal-title">{editUsr?'Edit User':'Register User'}</div>
+              <div className="modal-title">Edit User</div>
               {uErr&&<div style={{background:'var(--redbg)',border:'.5px solid rgba(255,77,77,.2)',borderRadius:10,padding:'10px 14px',fontSize:13,color:'var(--red)',marginBottom:16}}>⚠️ {uErr}</div>}
               <div className="fg"><label className="fl">Display Name</label><input className="fi" placeholder="e.g. Thaariq" value={uDisp} onChange={e=>setUDisp(e.target.value)}/></div>
-              {!editUsr&&<div className="fg"><label className="fl">Username</label><input className="fi" placeholder="e.g. thaariq" value={uName} onChange={e=>setUName(e.target.value.toLowerCase().replace(/\s/g,''))}/></div>}
-              <div className="fg"><label className="fl">{editUsr?'New Password (optional)':'Password'}</label><input className="fi" type="password" placeholder={editUsr?'Leave blank to keep current':'Min. 4 chars'} value={uPass} onChange={e=>setUPass(e.target.value)}/></div>
+              {isSelf&&<div className="fg"><label className="fl">New Password (optional)</label><input className="fi" type="password" autoComplete="new-password" placeholder="Leave blank to keep current (min. 6 chars)" value={uPass} onChange={e=>setUPass(e.target.value)}/></div>}
               <div className="fg">
                 <label className="fl">Avatar</label>
                 <div style={{display:'flex',flexWrap:'wrap',gap:8}}>
@@ -1499,7 +1550,7 @@ const Master=React.memo(function Master({groups,setGroups,budgets,setBudgets,sou
             <div className="modal-foot">
               <div className="btn-row">
                 <button className="btn ghost" onClick={()=>setShowUsr(false)}>Cancel</button>
-                <button className="btn" onClick={addUsr} disabled={saving}>{saving?'Saving...':editUsr?'Update':'Register'}</button>
+                <button className="btn" onClick={addUsr} disabled={saving}>{saving?'Saving...':'Update'}</button>
               </div>
             </div>
           </div>
@@ -2534,7 +2585,10 @@ function App(){
   useEffect(()=>{if(user)load(user.id);else setLoading(false)},[user]);
 
   const login=useCallback(u=>{setUser(u);setTab('dash')},[]);
-  const logout=useCallback(()=>{clearSession();setUser(null);setTxs([]);setGroups([]);setBudgets([]);setSources([]);setSubCats([])},[]);
+  const resetState=useCallback(()=>{setUser(null);setTxs([]);setGroups([]);setBudgets([]);setSources([]);setSubCats([])},[]);
+  const logout=useCallback(async()=>{await authApi.signOut();clearSession();resetState()},[resetState]);
+  // Refresh token rejected (revoked/expired) -> back to Login
+  useEffect(()=>{authEvents.onExpired=()=>{resetState();showT('Session expired, please sign in again','⚠️')};return()=>{authEvents.onExpired=null}},[resetState]);
 
   // Optimistic updates: update UI immediately, sync to Supabase in background.
   const addTx=useCallback(tx=>{
